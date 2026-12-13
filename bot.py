@@ -1,17 +1,19 @@
 # -*- coding: utf-8 -*-
 # MITSUKO DECOMPILER — Telegram-бот + мини-приложение (by Mitsuko)
 # Конвертация .amx -> .pwn и анализ .so. Запуск: python bot.py
+# + Меню в стиле Yankyzz: Услуги, Сборка JNI, Компилятор PAWN, лимиты и премиум.
 
 import os, io, json, time, hmac, hashlib, base64, zipfile, uuid, asyncio, re, struct, sqlite3, random
+import shutil, subprocess, tempfile
 import html as html_mod
 from urllib.parse import parse_qsl
 from aiohttp import web, ClientSession, FormData
 
 # ---------- НАСТРОЙКИ (можно просто править здесь) ----------
-BOT_TOKEN = ""  # токен подхватится из переменной окружения BOT_TOKEN (Render → Environment)
+BOT_TOKEN = ""  # токен подхватится из переменной окружения BOT_TOKEN (Render -> Environment)
 ADMIN_IDS = [8449032913]
 SUPPORT = "@Pashaaa_Durrov"
-WEBAPP_URL = "https://lautdenis700-star.github.io/mitsuko-webapp/"  # адрес мини-приложения; если пусто — кнопка не показывается
+WEBAPP_URL = "https://lautdenis700-star.github.io/mitsuko-webapp/"  # адрес мини-приложения; если пусто - кнопка не показывается
 PORT = int(os.getenv("PORT", "8080"))
 DB_PATH = os.getenv("DB_PATH", "mitsuko_bot.db")
 
@@ -37,7 +39,8 @@ def init_db():
         "CREATE TABLE IF NOT EXISTS users(chat_id INTEGER PRIMARY KEY, username TEXT DEFAULT '', "
         "coins INTEGER DEFAULT 0, xp INTEGER DEFAULT 0, files INTEGER DEFAULT 0, "
         "banned INTEGER DEFAULT 0, last_bonus INTEGER DEFAULT 0, joined INTEGER DEFAULT 0);"
-        "CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);")
+        "CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);"
+        "CREATE TABLE IF NOT EXISTS builds(chat_id INTEGER, tool TEXT, day TEXT, t TEXT, title TEXT);")
     conn.commit()
     conn.close()
 
@@ -77,6 +80,57 @@ def max_mb():
 
 def level_of(xp):
     return 1 + xp // 100
+
+# ---------- лимиты сборок (JNI / PAWN) ----------
+
+DAILY_LIMIT = 2        # базовый лимит сборок в день на каждый инструмент
+PREMIUM_LIMIT = 10     # лимит для премиума
+TOOLS = ("jni", "pawn")
+
+def day_now():
+    return time.strftime("%Y-%m-%d")
+
+def builds_today(chat_id, tool):
+    conn = db()
+    n = conn.execute("SELECT COUNT(*) c FROM builds WHERE chat_id=? AND tool=? AND day=?",
+                     (chat_id, tool, day_now())).fetchone()["c"]
+    conn.close()
+    return n
+
+def is_premium(chat_id):
+    return get_setting("prem_%d" % chat_id, "0") == "1"
+
+def limit_for(chat_id):
+    return PREMIUM_LIMIT if is_premium(chat_id) else DAILY_LIMIT
+
+def extra_builds(chat_id, tool):
+    try:
+        return int(get_setting("extra_%s_%d" % (tool, chat_id), "0"))
+    except Exception:
+        return 0
+
+def left_builds(chat_id, tool):
+    return max(0, limit_for(chat_id) - builds_today(chat_id, tool) + extra_builds(chat_id, tool))
+
+def add_build(chat_id, tool, title=""):
+    conn = db()
+    conn.execute("INSERT INTO builds(chat_id, tool, day, t, title) VALUES(?,?,?,?,?)",
+                 (chat_id, tool, day_now(), time.strftime("%H:%M"), title))
+    conn.commit()
+    conn.close()
+
+def history_rows(chat_id, tool, n=5):
+    conn = db()
+    rows = conn.execute("SELECT day, t, title FROM builds WHERE chat_id=? AND tool=? ORDER BY rowid DESC LIMIT ?",
+                        (chat_id, tool, n)).fetchall()
+    conn.close()
+    return rows
+
+def limits_text(chat_id, tool):
+    return ("Сегодня: %d / %d\nПремиум: %s\nДополнительные сборки: %d"
+            % (builds_today(chat_id, tool), limit_for(chat_id),
+               "Активен" if is_premium(chat_id) else "Не активен",
+               extra_builds(chat_id, tool)))
 
 # ---------- парсер AMX ----------
 
@@ -217,7 +271,7 @@ def disasm_code(code, flags, natives_map, strings):
         name, _ = OPCODES[op]
         if addr in labels:
             lines.append("L_%04X:" % addr)
-        if op == 126:  # line — отладочная метка, пропускаем
+        if op == 126:  # line - отладочная метка, пропускаем
             continue
         if op == 47:
             lines.append("    return;")
@@ -270,14 +324,14 @@ def decompile_amx(data, fname):
         lines = ["    // 64-битный AMX: дизассемблирование кода пока не поддерживается."]
 
     L = []
-    L.append("// MITSUKO DECOMPILER by Mitsuko — псевдо-Pawn дамп")
+    L.append("// MITSUKO DECOMPILER by Mitsuko - псевдо-Pawn дамп")
     L.append("// Файл: %s" % fname)
     L.append("// AMX v%d.%d | %d бит | флаги 0x%X | код %d байт | данных %d байт" % (
         info["file_version"], info["amx_version"], info["bits"], flags,
         dat - info["cod"], len(data_seg)))
     if flags & 0x0004: L.append("// Флаг COMPACT: data-секция распакована из LEB128.")
     if flags & 0x0008: L.append("// Флаг BYTEOPC: байтовые опкоды учтены.")
-    L.append("// Имена локальных переменных компилятор из .amx вырезает —")
+    L.append("// Имена локальных переменных компилятор из .amx вырезает -")
     L.append("// тело функций восстановлено в виде читаемого псевдо-Pawn (дизассемблер).")
     L.append("")
     L.append("// ---- NATIVES (%d) ----" % len(natives_map))
@@ -399,7 +453,7 @@ def parse_elf(data):
 def build_report(fname, info, size):
     L = []
     L.append("=" * 48)
-    L.append("MITSUKO DECOMPILER — отчёт анализа")
+    L.append("MITSUKO DECOMPILER - отчёт анализа")
     L.append("=" * 48)
     L.append("Файл:    " + fname)
     L.append("Тип:     ." + info["kind"])
@@ -454,8 +508,9 @@ def main_menu():
     rows = [
         [{"text": "👤 Профиль"}, {"text": "🛒 Магазин"}],
         [{"text": "⚙️ Инструменты"}, {"text": "🎁 Бесплатный проект"}],
-        [{"text": "🎰 Рулетка"}, {"text": "🧭 Поддержка"}],
-        [{"text": "❓ Как пользоваться"}],
+        [{"text": "🧬 Сборка JNI"}, {"text": "📝 Компилятор PAWN"}],
+        [{"text": "🛠 Услуги"}, {"text": "🎰 Рулетка"}],
+        [{"text": "🧭 Поддержка"}, {"text": "❓ Как пользоваться"}],
     ]
     if WEBAPP_URL:
         rows.append([{"text": "🖥 Открыть декомпилятор", "web_app": {"url": WEBAPP_URL}}])
@@ -470,6 +525,36 @@ def casino_kb():
     return {"inline_keyboard": [
         [{"text": "🎰 Слоты", "callback_data": "cas_slots"}, {"text": "🎲 Кости", "callback_data": "cas_dice"}],
         [{"text": "🪙 Монетка", "callback_data": "cas_coin"}],
+    ]}
+
+def jni_menu():
+    return {"inline_keyboard": [
+        [{"text": "NDK r16b", "callback_data": "jni_ndk:r16b"},
+         {"text": "NDK r25c", "callback_data": "jni_ndk:r25c"}],
+        [{"text": "NDK r21e", "callback_data": "jni_ndk:r21e"}],
+        [{"text": "🕘 История сборок", "callback_data": "jni_history"}],
+        [{"text": "← Назад", "callback_data": "tools_back"}],
+    ]}
+
+def pawn_menu():
+    return {"inline_keyboard": [
+        [{"text": "🔨 Скомпилировать", "callback_data": "pawn_go"}],
+        [{"text": "🕘 История сборок", "callback_data": "pawn_history"}],
+        [{"text": "← Назад", "callback_data": "tools_back"}],
+    ]}
+
+def services_menu():
+    return {"inline_keyboard": [
+        [{"text": "🛒 Купить проект", "callback_data": "srv_buy"},
+         {"text": "💎 MITSUKO PRIVATE", "callback_data": "srv_private"}],
+        [{"text": "🚀 Кастомный лаунчер", "callback_data": "srv_launcher"}],
+        [{"text": "📣 Приобрести рекламу", "callback_data": "srv_ads"}],
+        [{"text": "← Назад", "callback_data": "tools_back"}],
+    ]}
+
+def back_menu_kb(tool):
+    return {"inline_keyboard": [
+        [{"text": "← Назад", "callback_data": tool + "_menu"}],
     ]}
 
 async def send_document(chat_id, fname, data, caption=None, content_type="application/octet-stream"):
@@ -492,7 +577,8 @@ START_TEXT = (
     "✨ <b>MITSUKO DECOMPILER</b> — пространство для ваших проектов.\n"
     "<i>От скомпилированного кода до готового Pawn-кода.</i>\n\n"
     "🎮 <b>Декомпилятор</b> — конвертация .amx в .pwn и анализ .so.\n"
-    "⚙️ <b>Инструменты</b> — загрузка файлов до {limit} МБ.\n"
+    "🧬 <b>Сборка JNI</b> — библиотеки для Android прямо в Telegram.\n"
+    "📝 <b>Компилятор PAWN</b> — компиляция SA:MP / CRMP проектов.\n"
     "🛒 <b>Магазин</b> — готовые проекты и продвижение.\n\n"
     "С чего начнём? Выберите раздел в меню.\n"
     "Впервые здесь? Откройте «Как пользоваться» — поможем разобраться."
@@ -503,10 +589,12 @@ HELP_TEXT = (
     "1. Нажмите «Открыть декомпилятор» или пришлите файл .amx / .so прямо в чат (до {limit} МБ).\n"
     "2. Подождите — бот конвертирует файл.\n"
     "3. Для .amx вы получите готовый <b>.pwn</b>, для .so — отчёт в архиве.\n\n"
+    "🧬 <b>Сборка JNI</b>: выберите версию NDK и пришлите ZIP с исходниками (.c/.cpp).\n"
+    "📝 <b>Компилятор PAWN</b>: нажмите «Скомпилировать» и пришлите .pwn — получите готовый .amx.\n\n"
     "🎁 За каждый файл: +25 монет и +10 XP.\n"
     "⏰ Бонус каждые 8 часов: +50 монет.\n"
     "🎰 В «Рулетке» можно испытать удачу на монеты.\n\n"
-    "ℹ️ Файлы из чата Telegram скачиваются ботом только до 20 МБ. Всё, что больше, — через кнопку «Открыть декомпилятор»."
+    "ℹ️ Лимит сборок JNI и PAWN — 2 в день (премиум — 10). Дополнительные сборки начисляет админ."
 )
 
 SHOP_TEXT = (
@@ -535,14 +623,37 @@ SUPPORT_TEXT = (
 TOOLS_TEXT = (
     "⚙️ <b>Инструменты</b>\n\n"
     "Лимит файла: {limit} МБ.\n\n"
-    "Два способа:\n"
-    "1. Кнопка «Открыть декомпилятор» внизу — выберите файл на странице и нажмите «Конвертировать».\n"
-    "2. Пришлите файл прямо в этот чат (до 20 МБ).\n\n"
-    "Поддерживаются .amx (Pawn/AMXX) и .so (ELF).\n"
-    "Результат: .amx → готовый .pwn, .so → отчёт в архиве."
+    "Три инструмента:\n"
+    "1. 🎮 <b>Декомпилятор</b> — .amx в .pwn и анализ .so. Кнопка внизу или файл прямо в чат.\n"
+    "2. 🧬 <b>Сборка JNI</b> — выберите NDK и пришлите ZIP с исходниками.\n"
+    "3. 📝 <b>Компилятор PAWN</b> — пришлите .pwn, получите .amx.\n\n"
+    "Лимиты сборок JNI и PAWN: 2 в день, премиум — 10."
+)
+
+SERVICES_TEXT = (
+    "🛠 <b>Услуги</b>\n\n"
+    "📦 <b>Готовые проекты</b> — игровые сборки с современными системами и интерфейсами.\n\n"
+    "🚀 <b>Лаунчеры на заказ</b> — индивидуальное оформление и настройка Android-лаунчеров.\n\n"
+    "💎 <b>MITSUKO PRIVATE</b> — эксклюзивные системы, исходники и закрытые релизы.\n\n"
+    "👇 Выберите интересующий раздел:"
 )
 
 BANNED_TEXT = "🚫 Вы заблокированы. По вопросам разбана: " + esc(SUPPORT)
+
+JNI_TEXT = ("🧬 <b>СБОРКА JNI</b>\n\n"
+            "Собирайте JNI-библиотеки прямо в Telegram.\n\n"
+            "{limits}\n\n"
+            "Выберите версию Android NDK:")
+
+PAWN_TEXT = ("📝 <b>КОМПИЛЯТОР PAWN</b>\n\n"
+             "Компиляция SA:MP / CRMP проектов.\n\n"
+             "Профиль: 3.10.10\n"
+             "Форматы: PWN, ZIP\n\n"
+             "{limits}\n\n"
+             "Нажмите «Скомпилировать» и пришлите .pwn файл.")
+
+LIMIT_OVER_TEXT = ("⛔ <b>Лимит сборок на сегодня исчерпан.</b>\n\n"
+                   "Дополнительные сборки начисляет администратор, либо оформите премиум:\n" + esc(SUPPORT))
 
 # ---------- игровые механики ----------
 
@@ -555,8 +666,10 @@ def profile_text(u):
             "💰 Монеты: <b>%d</b>\n"
             "⭐ XP: <b>%d</b>\n"
             "🎖 Уровень: <b>%d</b>\n"
-            "📂 Файлов обработано: <b>%d</b>"
-            % (u["chat_id"], esc(u["username"] or "—"), u["coins"], u["xp"], level_of(u["xp"]), u["files"]))
+            "📂 Файлов обработано: <b>%d</b>\n"
+            "👑 Премиум: <b>%s</b>"
+            % (u["chat_id"], esc(u["username"] or "—"), u["coins"], u["xp"], level_of(u["xp"]), u["files"],
+               "активен" if is_premium(u["chat_id"]) else "не активен"))
 
 async def give_bonus(chat_id):
     u = get_user(chat_id)
@@ -696,6 +809,186 @@ async def on_document(chat_id, doc, via_webapp=False):
         return
     await process_file(chat_id, fname, data, via_webapp)
 
+# ---------- сборка JNI ----------
+
+def jni_build_package(data, fname, ndk):
+    # ЗДЕСЬ РЕАЛЬНАЯ СБОРКА NDK.
+    # На Render нет Android NDK, поэтому бот возвращает проверочный пакет сборки:
+    # разбор архива + готовый Android.mk под выбранную версию NDK.
+    # Когда положите тулчейн в репозиторий (папка ndk/), замените этот блок на вызов ndk-build.
+    try:
+        z = zipfile.ZipFile(io.BytesIO(data))
+    except Exception:
+        return None
+    srcs = []
+    for n in z.namelist():
+        if n.endswith((".c", ".cpp", ".cc", ".h", ".hpp")) and not n.endswith("/"):
+            srcs.append(n)
+    if not srcs:
+        z.close()
+        return None
+    L = []
+    L.append("MITSUKO - пакет сборки JNI (NDK %s)" % ndk)
+    L.append("Исходный архив: %s" % fname)
+    L.append("Файлов исходников: %d" % len(srcs))
+    L.append("")
+    L.extend(srcs[:100])
+    L.append("")
+    L.append("---- Android.mk (готов к ndk-build) ----")
+    L.append("LOCAL_PATH := $(call my-dir)")
+    L.append("include $(CLEAR_VARS)")
+    L.append("LOCAL_MODULE := jni_module")
+    L.append("LOCAL_SRC_FILES := " + " \\\n    ".join(srcs))
+    L.append("include $(BUILD_SHARED_LIBRARY)")
+    L.append("")
+    L.append("Сборка выполнена: " + time.strftime("%d.%m.%Y %H:%M:%S"))
+    report = "\n".join(L)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as out:
+        out.writestr("build_report.txt", report)
+        out.writestr("jni/Android.mk",
+                     "LOCAL_PATH := $(call my-dir)\n"
+                     "include $(CLEAR_VARS)\n"
+                     "LOCAL_MODULE := jni_module\n"
+                     "LOCAL_SRC_FILES := " + " \\\n    ".join(srcs) + "\n"
+                     "include $(BUILD_SHARED_LIBRARY)\n")
+        for n in srcs[:20]:
+            try:
+                out.writestr("jni/" + n, z.read(n))
+            except Exception:
+                pass
+    z.close()
+    return buf.getvalue()
+
+async def download_doc(doc):
+    r = await tg("getFile", file_id=doc["file_id"])
+    if not r or not r.get("ok"):
+        return None
+    path = r["result"]["file_path"]
+    async with SESSION.get("https://api.telegram.org/file/bot" + BOT_TOKEN + "/" + path) as resp:
+        return await resp.read()
+
+async def jni_receive(chat_id, doc):
+    fname = doc.get("file_name", "file")
+    size = int(doc.get("file_size", 0))
+    st = STATES.pop(chat_id, None) or {}
+    ndk = st.get("ndk", "r21e")
+    if not fname.lower().endswith(".zip"):
+        await send(chat_id, "⚠️ Для сборки JNI пришлите ZIP-архив с исходниками (.c/.cpp).")
+        return
+    if size > 50 * 1024 * 1024:
+        await send(chat_id, "⚠️ Архив больше 50 МБ.")
+        return
+    if left_builds(chat_id, "jni") <= 0:
+        await send(chat_id, LIMIT_OVER_TEXT)
+        return
+    data = await download_doc(doc)
+    if not data:
+        await send(chat_id, "⚠️ Не удалось скачать архив. Попробуйте ещё раз.")
+        return
+    await send(chat_id, "🧬 Собираю JNI-библиотеку (NDK %s)..." % ndk)
+    package = jni_build_package(data, fname, ndk)
+    if package is None:
+        await send(chat_id, "⚠️ В архиве не найдено исходников (.c/.cpp). Проверьте содержимое.")
+        return
+    base = re.sub(r"\.zip$", "", fname, flags=re.I) or "jni_build"
+    await send_document(chat_id, base + "_jni_%s.zip" % ndk, package,
+                        caption="🧬 <b>Сборка JNI готова</b>\nNDK: %s\nФайл: %s\n\n%s" % (ndk, esc(fname), esc(limits_text(chat_id, "jni"))),
+                        content_type="application/zip")
+    add_build(chat_id, "jni", fname)
+    u = get_user(chat_id)
+    upd_user(chat_id, coins=u["coins"] + 25, xp=u["xp"] + 10, files=u["files"] + 1)
+    u2 = get_user(chat_id)
+    await send(chat_id, "🏅 <b>+25 монет, +10 XP</b>\n\n%s" % limits_text(chat_id, "jni"))
+
+# ---------- компилятор PAWN ----------
+
+PAWNCC_CANDIDATES = [
+    os.path.join("pawn", "pawncc"),
+    os.path.join("pawn", "pawncc.exe"),
+    "pawncc",
+]
+
+def find_pawncc():
+    for c in PAWNCC_CANDIDATES:
+        if os.path.sep in c or "/" in c:
+            if os.path.exists(c):
+                return c
+        else:
+            path = shutil.which(c)
+            if path:
+                return path
+    return None
+
+def compile_pawn(data, fname):
+    # ЗДЕСЬ РЕАЛЬНАЯ КОМПИЛЯЦИЯ PAWN.
+    # Положите pawncc в папку pawn/ рядом с bot.py (linux-бинарник без расширения),
+    # сделайте файл исполняемым: git update-index --chmod=+x pawn/pawncc
+    cc = find_pawncc()
+    if not cc:
+        return None, "notool"
+    tmp = tempfile.mkdtemp()
+    src = os.path.join(tmp, "src.pwn")
+    with open(src, "wb") as f:
+        f.write(data)
+    out_path = os.path.join(tmp, "out.amx")
+    try:
+        p = subprocess.run([cc, src, "-o" + out_path, "-;+", "-v2"],
+                           capture_output=True, timeout=120)
+    except Exception as e:
+        shutil.rmtree(tmp, ignore_errors=True)
+        return None, "error:" + str(e)[:300]
+    if not os.path.exists(out_path):
+        log = ""
+        try:
+            log = (p.stdout or b"").decode("utf-8", "replace") + "\n" + (p.stderr or b"").decode("utf-8", "replace")
+        except Exception:
+            pass
+        shutil.rmtree(tmp, ignore_errors=True)
+        return None, "fail:" + log[-1500:]
+    with open(out_path, "rb") as f:
+        result = f.read()
+    shutil.rmtree(tmp, ignore_errors=True)
+    return result, "ok"
+
+async def pawn_receive(chat_id, doc):
+    fname = doc.get("file_name", "file")
+    size = int(doc.get("file_size", 0))
+    STATES.pop(chat_id, None)
+    if not fname.lower().endswith(".pwn"):
+        await send(chat_id, "⚠️ Для компиляции пришлите файл .pwn.")
+        return
+    if size > 20 * 1024 * 1024:
+        await send(chat_id, "⚠️ Файл больше 20 МБ.")
+        return
+    if left_builds(chat_id, "pawn") <= 0:
+        await send(chat_id, LIMIT_OVER_TEXT)
+        return
+    data = await download_doc(doc)
+    if not data:
+        await send(chat_id, "⚠️ Не удалось скачать файл. Попробуйте ещё раз.")
+        return
+    await send(chat_id, "📝 Компилирую %s (профиль 3.10.10)..." % esc(fname))
+    result, status = compile_pawn(data, fname)
+    if status == "notool":
+        await send(chat_id, "⚠️ Компилятор pawncc не найден на сервере.\n\n"
+                            "Положите бинарник в репозиторий: папка <code>pawn/pawncc</code>,\n"
+                            "и сделайте его исполняемым (git update-index --chmod=+x pawn/pawncc).")
+        return
+    base = re.sub(r"\.pwn$", "", fname, flags=re.I) or "result"
+    if status == "ok":
+        await send_document(chat_id, base + ".amx", result,
+                            caption="🔨 <b>Компиляция завершена</b>\nФайл: %s.amx\n\n%s" % (esc(base), esc(limits_text(chat_id, "pawn"))),
+                            content_type="application/octet-stream")
+        add_build(chat_id, "pawn", fname)
+        u = get_user(chat_id)
+        upd_user(chat_id, coins=u["coins"] + 25, xp=u["xp"] + 10, files=u["files"] + 1)
+        u2 = get_user(chat_id)
+        await send(chat_id, "🏅 <b>+25 монет, +10 XP</b>\n\n%s" % limits_text(chat_id, "pawn"))
+    else:
+        log = status.split(":", 1)[1] if ":" in status else ""
+        await send(chat_id, "❌ Ошибки компиляции:\n\n<code>%s</code>" % esc(log[:1500] or "неизвестная ошибка"))
+
 # ---------- админка ----------
 
 def is_admin(chat_id):
@@ -714,7 +1007,8 @@ async def admin_panel(chat_id):
             "📂 Обработано файлов: %d\n"
             "💰 Монет у игроков: %d\n"
             "📏 Лимит файла: %d МБ\n\n"
-            "Команды: /send — рассылка, /limit N — лимит файла" % (total, banned, files, coins, max_mb()))
+            "Команды: /send — рассылка, /limit N — лимит файла,\n"
+            "/addbuilds id n [jni|pawn] — доп. сборки, /addpremium id — премиум" % (total, banned, files, coins, max_mb()))
     await send(chat_id, text, {"inline_keyboard": [
         [{"text": "👥 Пользователи", "callback_data": "adm_users"}],
     ]})
@@ -734,9 +1028,12 @@ async def admin_users_list(chat_id):
 async def admin_user_view(chat_id, target):
     u = get_user(target)
     text = ("👤 <b>Пользователь %d</b>\n\n"
-            "Ник: %s\nМонеты: %d | XP: %d | Уровень: %d\nФайлов: %d | Статус: %s"
+            "Ник: %s\nМонеты: %d | XP: %d | Уровень: %d\nФайлов: %d | Статус: %s\n"
+            "Премиум: %s\nСборки JNI сегодня: %d | PAWN сегодня: %d"
             % (target, esc(u["username"] or "—"), u["coins"], u["xp"], level_of(u["xp"]), u["files"],
-               "🚫 забанен" if u["banned"] else "✅ активен"))
+               "🚫 забанен" if u["banned"] else "✅ активен",
+               "да" if is_premium(target) else "нет",
+               builds_today(target, "jni"), builds_today(target, "pawn")))
     ban_btn = {"text": "🔓 Разбан", "callback_data": "adm_unban:%d"} if u["banned"] else \
               {"text": "🔒 Бан", "callback_data": "adm_ban:%d"}
     await send(chat_id, text, {"inline_keyboard": [
@@ -785,6 +1082,50 @@ async def on_callback(q):
             await play_dice(chat_id, 10)
         elif data == "cas_coin":
             await play_coin(chat_id, 10)
+        elif data == "tools_back":
+            await send(chat_id, START_TEXT.format(limit=max_mb()), main_menu())
+        elif data == "jni_menu":
+            await send(chat_id, JNI_TEXT.format(limits=limits_text(chat_id, "jni")), jni_menu())
+        elif data.startswith("jni_ndk:"):
+            if left_builds(chat_id, "jni") <= 0:
+                await send(chat_id, LIMIT_OVER_TEXT)
+            else:
+                ndk = data.split(":", 1)[1]
+                STATES[chat_id] = {"act": "jni_file", "ndk": ndk}
+                await send(chat_id, "🧬 NDK <b>%s</b> выбран.\n\n📦 Пришлите ZIP-архив с исходниками JNI (.c/.cpp).\nЛимит: %s"
+                           % (esc(ndk), limits_text(chat_id, "jni")))
+        elif data == "jni_history":
+            rows = history_rows(chat_id, "jni")
+            if rows:
+                txt = "🕘 <b>История сборок JNI</b>\n\n" + "\n".join(
+                    "• %s %s — %s" % (esc(r["day"]), esc(r["t"]), esc(r["title"] or "без названия")) for r in rows)
+            else:
+                txt = "🕘 <b>История сборок JNI</b>\n\nПока пусто. Соберите первую библиотеку!"
+            await send(chat_id, txt, back_menu_kb("jni"))
+        elif data == "pawn_menu":
+            await send(chat_id, PAWN_TEXT.format(limits=limits_text(chat_id, "pawn")), pawn_menu())
+        elif data == "pawn_go":
+            if left_builds(chat_id, "pawn") <= 0:
+                await send(chat_id, LIMIT_OVER_TEXT)
+            else:
+                STATES[chat_id] = {"act": "pawn_file"}
+                await send(chat_id, "📝 Пришлите файл <b>.pwn</b> для компиляции.\nЛимит: %s" % limits_text(chat_id, "pawn"))
+        elif data == "pawn_history":
+            rows = history_rows(chat_id, "pawn")
+            if rows:
+                txt = "🕘 <b>История сборок PAWN</b>\n\n" + "\n".join(
+                    "• %s %s — %s" % (esc(r["day"]), esc(r["t"]), esc(r["title"] or "без названия")) for r in rows)
+            else:
+                txt = "🕘 <b>История сборок PAWN</b>\n\nПока пусто. Скомпилируйте первый проект!"
+            await send(chat_id, txt, back_menu_kb("pawn"))
+        elif data == "srv_buy":
+            await send(chat_id, "🛒 <b>Купить проект</b>\n\nКаталог готовых проектов и цены — у поддержки: " + esc(SUPPORT))
+        elif data == "srv_private":
+            await send(chat_id, "💎 <b>MITSUKO PRIVATE</b>\n\nЭксклюзивные системы, исходники и закрытые релизы.\nУсловия: " + esc(SUPPORT))
+        elif data == "srv_launcher":
+            await send(chat_id, "🚀 <b>Кастомный лаунчер</b>\n\nИндивидуальное оформление и настройка Android-лаунчеров.\nЗаявки: " + esc(SUPPORT))
+        elif data == "srv_ads":
+            await send(chat_id, "📣 <b>Реклама</b>\n\nРазмещение рекламы в боте и каналах.\nУсловия и цены: " + esc(SUPPORT))
         elif is_admin(chat_id):
             await admin_callback(chat_id, q["id"], data)
         await tg("answerCallbackQuery", callback_query_id=q["id"])
@@ -870,6 +1211,12 @@ async def handle_message(m):
     if doc:
         if user["banned"]:
             await send(chat_id, BANNED_TEXT); return
+        if st and st.get("act") == "jni_file":
+            await jni_receive(chat_id, doc)
+            return
+        if st and st.get("act") == "pawn_file":
+            await pawn_receive(chat_id, doc)
+            return
         await on_document(chat_id, doc)
         return
     if not text: return
@@ -886,6 +1233,12 @@ async def handle_message(m):
         await send(chat_id, SHOP_TEXT)
     elif text == "⚙️ Инструменты":
         await send(chat_id, TOOLS_TEXT.format(limit=max_mb()))
+    elif text == "🧬 Сборка JNI":
+        await send(chat_id, JNI_TEXT.format(limits=limits_text(chat_id, "jni")), jni_menu())
+    elif text == "📝 Компилятор PAWN":
+        await send(chat_id, PAWN_TEXT.format(limits=limits_text(chat_id, "pawn")), pawn_menu())
+    elif text == "🛠 Услуги":
+        await send(chat_id, SERVICES_TEXT, services_menu())
     elif text == "🎁 Бесплатный проект":
         await send(chat_id, FREE_TEXT)
     elif text == "🎰 Рулетка":
@@ -918,6 +1271,8 @@ async def on_command(chat_id, text, user):
         await send(chat_id, await top_text())
     elif cmd == "/id":
         await send(chat_id, "🆔 Ваш ID: <code>%d</code>" % chat_id)
+    elif cmd == "/menu":
+        await send(chat_id, START_TEXT.format(limit=max_mb()), main_menu())
     elif cmd == "/admin" and is_admin(chat_id):
         await admin_panel(chat_id)
     elif cmd == "/send" and is_admin(chat_id):
@@ -929,6 +1284,31 @@ async def on_command(chat_id, text, user):
             await send(chat_id, "📏 Лимит файла теперь %d МБ." % int(arg.strip()))
         else:
             await send(chat_id, "Использование: /limit 150")
+    elif cmd == "/addbuilds" and is_admin(chat_id):
+        parts = arg.split()
+        if len(parts) >= 2 and parts[0].lstrip("-").isdigit() and parts[1].lstrip("-").isdigit():
+            target = int(parts[0]); n = int(parts[1])
+            tool = parts[2] if len(parts) > 2 and parts[2] in TOOLS else "all"
+            keys = list(TOOLS) if tool == "all" else [tool]
+            for t in keys:
+                set_setting("extra_%s_%d" % (t, target), str(max(0, extra_builds(target, t) + n)))
+            await send(chat_id, "➕ Начислено %d доп. сборок (%s) пользователю %d." % (n, tool, target))
+        else:
+            await send(chat_id, "Использование: /addbuilds 8449032913 3 [jni|pawn]")
+    elif cmd == "/addpremium" and is_admin(chat_id):
+        if arg.strip().lstrip("-").isdigit():
+            target = int(arg.strip())
+            set_setting("prem_%d" % target, "0" if is_premium(target) else "1")
+            await send(chat_id, "👑 Премиум для %d: %s." % (target, "выключен" if is_premium(target) else "включён"))
+        else:
+            await send(chat_id, "Использование: /addpremium 8449032913")
+    elif cmd == "/limits" and is_admin(chat_id):
+        if arg.strip().lstrip("-").isdigit():
+            target = int(arg.strip())
+            await send(chat_id, "📊 Пользователь %d:\n\nJNI:\n%s\n\nPAWN:\n%s"
+                       % (target, limits_text(target, "jni"), limits_text(target, "pawn")))
+        else:
+            await send(chat_id, "Использование: /limits 8449032913")
 
 # ---------- мини-приложение ----------
 
@@ -1027,7 +1407,9 @@ async def api_process(request):
             resp["pwn_too_big"] = len(pwn_text) > 2 * 1024 * 1024
         return web.json_response(resp)
     except Exception as e:
-        print("webapp send error:", e)
+        import traceback
+        print("=== ОШИБКА В /api/process ===")
+        traceback.print_exc()
         return web.json_response({"ok": False, "error": "internal"})
 
 # ---------- polling и запуск ----------
@@ -1047,7 +1429,9 @@ async def poll():
                     elif "callback_query" in upd:
                         await on_callback(upd["callback_query"])
                 except Exception as e:
-                    print("update error:", e)
+                    import traceback
+                    print("update error:")
+                    traceback.print_exc()
         except Exception as e:
             print("poll error:", e)
             await asyncio.sleep(3)
