@@ -1,0 +1,4 @@
+*.db
+__pycache__/
+pawn/in_*
+pawn/out_*
