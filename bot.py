@@ -11,7 +11,7 @@ from aiohttp import web, ClientSession, FormData
 BOT_TOKEN = ""  # токен подхватится из переменной окружения BOT_TOKEN (Render → Environment)
 ADMIN_IDS = [8449032913]
 SUPPORT = "@Pashaaa_Durrov"
-WEBAPP_URL = "https://lautdenis700-star.github.io/"  # адрес мини-приложения; если пусто — кнопка не показывается
+WEBAPP_URL = "https://lautdenis700-star.github.io/mitsuko-webapp/"  # адрес мини-приложения; если пусто — кнопка не показывается
 PORT = int(os.getenv("PORT", "8080"))
 DB_PATH = os.getenv("DB_PATH", "mitsuko_bot.db")
 
