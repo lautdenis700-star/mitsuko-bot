@@ -8,10 +8,10 @@ from urllib.parse import parse_qsl
 from aiohttp import web, ClientSession, FormData
 
 # ---------- НАСТРОЙКИ (можно просто править здесь) ----------
-BOT_TOKEN = "9140269652:AAGqxvv1ULsA4X_380jbNQYZkxroYj0PizQ"
+BOT_TOKEN = ""  # токен подхватится из переменной окружения BOT_TOKEN (Render → Environment)
 ADMIN_IDS = [8449032913]
-SUPPORT = "@Mitsuko"
-WEBAPP_URL = ""   # адрес мини-приложения; если пусто — кнопка не показывается
+SUPPORT = "@Pashaaa_Durrov"
+WEBAPP_URL = "https://lautdenis700-star.github.io/"  # адрес мини-приложения; если пусто — кнопка не показывается
 PORT = int(os.getenv("PORT", "8080"))
 DB_PATH = os.getenv("DB_PATH", "mitsuko_bot.db")
 
@@ -1052,6 +1052,17 @@ async def poll():
             print("poll error:", e)
             await asyncio.sleep(3)
 
+@web.middleware
+async def cors_mw(request, handler):
+    if request.method == "OPTIONS":
+        resp = web.Response()
+    else:
+        resp = await handler(request)
+    resp.headers["Access-Control-Allow-Origin"] = "*"
+    resp.headers["Access-Control-Allow-Headers"] = "Content-Type"
+    resp.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+    return resp
+
 async def main():
     global SESSION, INDEX_HTML
     if not BOT_TOKEN:
@@ -1066,7 +1077,7 @@ async def main():
     else:
         INDEX_HTML = "<h1>MITSUKO DECOMPILER</h1><p>Файл mitsuko_webapp.html не найден рядом с bot.py</p>"
     SESSION = ClientSession()
-    app = web.Application()
+    app = web.Application(middlewares=[cors_mw])
     app.router.add_get("/", serve_index)
     app.router.add_get("/api/limit", api_limit)
     app.router.add_post("/api/process", api_process)
