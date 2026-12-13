@@ -1077,7 +1077,7 @@ async def main():
     else:
         INDEX_HTML = "<h1>MITSUKO DECOMPILER</h1><p>Файл mitsuko_webapp.html не найден рядом с bot.py</p>"
     SESSION = ClientSession()
-    app = web.Application(middlewares=[cors_mw])
+    app = web.Application(middlewares=[cors_mw], client_max_size=200 * 1024 * 1024)
     app.router.add_get("/", serve_index)
     app.router.add_get("/api/limit", api_limit)
     app.router.add_post("/api/process", api_process)
